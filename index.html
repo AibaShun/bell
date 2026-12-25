@@ -8,6 +8,10 @@
     body { font-family: sans-serif; max-width: 480px; margin: 24px auto; padding: 0 16px; }
     button { font-size: 16px; padding: 12px 16px; width: 100%; margin: 8px 0; }
     label { display: block; margin: 14px 0 4px; font-weight: bold; }
+    .mode { font-weight: normal; margin: 12px 0; }
+    .row { display: flex; gap: 8px; }
+    .on-btn { background: #1a73e8; color: #fff; border: none; border-radius: 6px; }
+    .off-btn { background: #d93025; color: #fff; border: none; border-radius: 6px; }
     #status { padding: 12px; background: #eee; border-radius: 6px; margin-top: 12px; }
   </style>
 </head>
@@ -20,7 +24,17 @@
   <label>2. 戸閉放送音源（OFF時に1回再生・任意）</label>
   <input type="file" id="closeFile" accept="audio/*">
 
+  <label class="mode">
+    <input type="checkbox" id="tachikawaMode"> 立川式（OFF時に戸閉放送を重ね、曲末まで鳴らす）
+  </label>
+
   <button id="connectBtn">3. USBシリアル（CH340）に接続</button>
+
+  <div class="row">
+    <button id="testOnBtn" class="on-btn" type="button">テストON</button>
+    <button id="testOffBtn" class="off-btn" type="button">テストOFF</button>
+  </div>
+
   <div id="status">状態：未接続</div>
 
   <audio id="melodyAudio" loop></audio>
@@ -30,6 +44,8 @@
     const statusEl = document.getElementById("status");
     const melodyAudio = document.getElementById("melodyAudio");
     const closeAudio = document.getElementById("closeAudio");
+    const tachikawaMode = document.getElementById("tachikawaMode");
+    let prevOn = false;
 
     document.getElementById("melodyFile").addEventListener("change", (e) => {
       const file = e.target.files[0];
@@ -41,6 +57,41 @@
       if (file) closeAudio.src = URL.createObjectURL(file);
     });
 
+    melodyAudio.addEventListener("ended", () => {
+      if (!prevOn) {
+        melodyAudio.loop = true;
+        statusEl.textContent = "状態：OFF（コーラス終了）";
+      }
+    });
+
+    async function handleSwitch(isOn) {
+      if (isOn && !prevOn) {
+        closeAudio.pause();
+        closeAudio.currentTime = 0;
+        melodyAudio.loop = true;
+        melodyAudio.currentTime = 0;
+        if (melodyAudio.src) await melodyAudio.play();
+        statusEl.textContent = "状態：ON（メロディ再生中）";
+      } else if (!isOn && prevOn) {
+        if (tachikawaMode.checked) {
+          melodyAudio.loop = false;
+          statusEl.textContent = "状態：OFF（立川式・曲末まで再生中）";
+        } else {
+          melodyAudio.pause();
+          melodyAudio.currentTime = 0;
+          statusEl.textContent = "状態：OFF（停止／戸閉放送）";
+        }
+        if (closeAudio.src) {
+          closeAudio.currentTime = 0;
+          await closeAudio.play();
+        }
+      }
+      prevOn = isOn;
+    }
+
+    document.getElementById("testOnBtn").addEventListener("click", () => handleSwitch(true));
+    document.getElementById("testOffBtn").addEventListener("click", () => handleSwitch(false));
+
     document.getElementById("connectBtn").addEventListener("click", async () => {
       if (!("serial" in navigator)) {
         statusEl.textContent = "状態：このブラウザはWeb Serial API非対応です";
@@ -50,31 +101,13 @@
       try {
         const port = await navigator.serial.requestPort();
         await port.open({ baudRate: 9600 });
-        await port.setSignals({ dataTerminalReady: true }); // 4番ピン(DTR)をON
+        await port.setSignals({ dataTerminalReady: true });
 
         statusEl.textContent = "状態：接続済み（スイッチ待機中）";
-        let prevOn = false;
 
         setInterval(async () => {
           const signals = await port.getSignals();
-          const isOn = Boolean(signals.dataSetReady); // 6番ピン(DSR)を監視
-
-          if (isOn && !prevOn) {
-            closeAudio.pause();
-            closeAudio.currentTime = 0;
-            melodyAudio.currentTime = 0;
-            if (melodyAudio.src) await melodyAudio.play();
-            statusEl.textContent = "状態：ON（メロディ再生中）";
-          } else if (!isOn && prevOn) {
-            melodyAudio.pause();
-            melodyAudio.currentTime = 0;
-            if (closeAudio.src) {
-              closeAudio.currentTime = 0;
-              await closeAudio.play();
-            }
-            statusEl.textContent = "状態：OFF（停止／戸閉放送）";
-          }
-          prevOn = isOn;
+          await handleSwitch(Boolean(signals.dataSetReady));
         }, 50);
       } catch (err) {
         statusEl.textContent = "状態：エラー（" + err.message + "）";
