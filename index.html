@@ -26,6 +26,7 @@ button:disabled{opacity:.45}
 .whb.act{background:#f59e0b;color:#11161d}
 .m{display:flex;justify-content:space-between;padding:8px 10px;margin-top:6px;border-radius:8px;background:#121820;font-size:13px}
 </style></head><body><div class="w">
+<div id="clk" style="text-align:center;font-size:20px;font-weight:700;letter-spacing:.08em;font-variant-numeric:tabular-nums;background:#1a222c;border:1px solid #2c3746;border-radius:12px;padding:10px;margin-bottom:12px;color:#86efac">--:--:--</div>
 <div class="hd"><div><div class="sm">PATLITE BSW215B3</div><h1>発車ベル操作盤</h1></div><div id="lp" class="lp">OFF</div></div>
 <div class="c">
 <label>1. 発車メロディ音源</label><input type="file" id="mf" accept="audio/*">
@@ -81,5 +82,6 @@ $("ton").onclick=()=>sw(true);
 $("toff").onclick=()=>sw(false);
 const disc=async msg=>{run=false;const p=port;port=null;last=null;cnt=0;cb.disabled=false;db.disabled=true;ds.textContent="未接続";if(msg)st.textContent=msg;if(p)try{await p.close();}catch(e){}if(!on)lock(false);};
 db.onclick=()=>disc("切断済");
+const clk=$("clk"),fJst=new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}),tick=()=>{clk.textContent="JST "+fJst.format(new Date());};tick();setInterval(tick,1000);
 cb.onclick=async()=>{if(!("serial" in navigator)){st.textContent="非対応";return;}await disc();try{port=await navigator.serial.requestPort();await port.open({baudRate:9600});await port.setSignals({dataTerminalReady:true});cb.disabled=true;db.disabled=false;lock(true);run=true;st.textContent="接続済（待機）";while(run&&port){const v=Boolean((await port.getSignals()).dataSetReady);ds.textContent=String(v);cnt=v===last?cnt+1:1;last=v;if(cnt>=2&&v!==on)await sw(v);await new Promise(r=>setTimeout(r,50));}}catch(e){await disc("切断・エラー");}};
 </script></body></html>
