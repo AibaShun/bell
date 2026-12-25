@@ -25,9 +25,9 @@
   <label>先頭カット：<span id="trimStartVal">0.00</span>秒</label>
   <input type="range" id="trimStart" min="0" max="3" step="0.05" value="0">
 
-  <label>末尾カット（曲の間隔を詰める）：<span id="trimEndVal">0.00</span>秒</label>
-  <input type="range" id="trimEnd" min="0" max="3" step="0.05" value="0">
-  <p class="hint">右に動かすほど、次のコーラスが始まるまでの間が短くなります。</p>
+  <label>曲の間隔調整：<span id="gapVal">0.00</span>秒</label>
+  <input type="range" id="gapAdjust" min="-3" max="3" step="0.05" value="0">
+  <p class="hint">左（マイナス）で間隔を詰め、右（プラス）で無音の間を長くします。</p>
 
   <label>2. 戸閉放送音源（OFF後／コーラス終了後に1回再生・任意）</label>
   <input type="file" id="closeFile" accept="audio/*">
@@ -57,12 +57,13 @@
     const closeAudio = document.getElementById("closeAudio");
     const playModeEl = document.getElementById("playMode");
     const trimStartEl = document.getElementById("trimStart");
-    const trimEndEl = document.getElementById("trimEnd");
+    const gapAdjustEl = document.getElementById("gapAdjust");
     const trimStartVal = document.getElementById("trimStartVal");
-    const trimEndVal = document.getElementById("trimEndVal");
+    const gapVal = document.getElementById("gapVal");
 
     let audioCtx = null;
-    let melodyBuffer = null;
+    let rawBuffer = null;
+    let loopBuffer = null;
     let melodySource = null;
     let prevOn = false;
     let endTimer = null;
@@ -78,37 +79,53 @@
       }
     }
 
-    function getLoopBounds() {
-      const start = Number(trimStartEl.value);
-      const endCut = Number(trimEndEl.value);
-      const duration = melodyBuffer ? melodyBuffer.duration : 0;
-      const loopEnd = Math.max(start + 0.1, duration - endCut);
-      return { start, loopEnd };
+    function formatSigned(val) {
+      return (val > 0 ? "+" : "") + val.toFixed(2);
     }
 
-    function applyLoopRange() {
-      const start = Number(trimStartEl.value);
-      const endCut = Number(trimEndEl.value);
-      trimStartVal.textContent = start.toFixed(2);
-      trimEndVal.textContent = endCut.toFixed(2);
+    function rebuildLoopBuffer() {
+      if (!rawBuffer || !audioCtx) return;
 
-      if (melodySource && melodyBuffer) {
-        const bounds = getLoopBounds();
-        melodySource.loopStart = bounds.start;
-        melodySource.loopEnd = bounds.loopEnd;
+      const startSec = Number(trimStartEl.value);
+      const gapSec = Number(gapAdjustEl.value);
+      const sr = rawBuffer.sampleRate;
+      const startSample = Math.min(rawBuffer.length - 1, Math.max(0, Math.floor(startSec * sr)));
+      const baseSamples = Math.max(Math.floor(0.1 * sr), rawBuffer.length - startSample);
+      const targetSamples = Math.max(Math.floor(0.1 * sr), baseSamples + Math.round(gapSec * sr));
+      const copySamples = Math.min(baseSamples, targetSamples);
+
+      const nextBuf = audioCtx.createBuffer(rawBuffer.numberOfChannels, targetSamples, sr);
+      for (let ch = 0; ch < rawBuffer.numberOfChannels; ch++) {
+        const srcData = rawBuffer.getChannelData(ch);
+        const dstData = nextBuf.getChannelData(ch);
+        dstData.set(srcData.subarray(startSample, startSample + copySamples), 0);
+      }
+      loopBuffer = nextBuf;
+    }
+
+    function onAdjustChange() {
+      trimStartVal.textContent = Number(trimStartEl.value).toFixed(2);
+      gapVal.textContent = formatSigned(Number(gapAdjustEl.value));
+      rebuildLoopBuffer();
+
+      if (prevOn && melodySource && loopBuffer) {
+        const elapsed = Math.max(0, audioCtx.currentTime - melodySource.startTimeCtx);
+        const offset = elapsed % loopBuffer.duration;
+        startMelodyLoop(offset);
       }
     }
 
-    trimStartEl.addEventListener("input", applyLoopRange);
-    trimEndEl.addEventListener("input", applyLoopRange);
+    trimStartEl.addEventListener("input", onAdjustChange);
+    gapAdjustEl.addEventListener("input", onAdjustChange);
 
     document.getElementById("melodyFile").addEventListener("change", async (e) => {
       const file = e.target.files[0];
       if (!file) return;
       ensureAudioCtx();
       const arrayBuf = await file.arrayBuffer();
-      melodyBuffer = await audioCtx.decodeAudioData(arrayBuf);
-      statusEl.textContent = "状態：メロディ読込完了（" + melodyBuffer.duration.toFixed(2) + "秒）";
+      rawBuffer = await audioCtx.decodeAudioData(arrayBuf);
+      rebuildLoopBuffer();
+      statusEl.textContent = "状態：メロディ読込完了（" + rawBuffer.duration.toFixed(2) + "秒）";
     });
 
     document.getElementById("closeFile").addEventListener("change", (e) => {
@@ -140,30 +157,28 @@
       try { await closeAudio.play(); } catch (_) {}
     }
 
-    function startMelodyLoop() {
-      if (!melodyBuffer) return;
+    function startMelodyLoop(offsetSec = 0) {
+      if (!loopBuffer) return;
       ensureAudioCtx();
       stopMelodyNow();
 
-      const { start, loopEnd } = getLoopBounds();
+      const safeOffset = Math.max(0, offsetSec % loopBuffer.duration);
       const src = audioCtx.createBufferSource();
-      src.buffer = melodyBuffer;
+      src.buffer = loopBuffer;
       src.loop = true;
-      src.loopStart = start;
-      src.loopEnd = loopEnd;
+      src.loopStart = 0;
+      src.loopEnd = loopBuffer.duration;
       src.connect(audioCtx.destination);
-      src.startTimeCtx = audioCtx.currentTime;
-      src.startOffset = start;
-      src.start(0, start);
+      src.startTimeCtx = audioCtx.currentTime - safeOffset;
+      src.start(0, safeOffset);
       melodySource = src;
     }
 
     function scheduleStopAtChorusEnd(playCloseWhenDone) {
       const current = melodySource;
-      if (!current || !melodyBuffer || !audioCtx) return;
+      if (!current || !loopBuffer || !audioCtx) return;
 
-      const { start, loopEnd } = getLoopBounds();
-      const chorusLen = Math.max(0.1, loopEnd - start);
+      const chorusLen = Math.max(0.1, loopBuffer.duration);
       const elapsed = Math.max(0, audioCtx.currentTime - current.startTimeCtx);
       const posInChorus = elapsed % chorusLen;
       const remaining = Math.max(0.02, chorusLen - posInChorus);
@@ -188,7 +203,7 @@
       if (isOn && !prevOn) {
         closeAudio.pause();
         closeAudio.currentTime = 0;
-        startMelodyLoop();
+        startMelodyLoop(0);
         statusEl.textContent = "状態：ON（メロディ再生中）";
       } else if (!isOn && prevOn) {
         const mode = playModeEl.value;
