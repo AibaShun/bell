@@ -70,8 +70,8 @@ const wStart=async e=>{e.preventDefault();wStop();try{const b=await loadW();cons
 wb.onpointerdown=wStart;
 wb.onpointerup=wb.onpointercancel=wb.onpointerleave=wStop;
 wb.oncontextmenu=e=>e.preventDefault();
-$("dcl").onclick=()=>playD("doorcls_3pDl-I.mp3","ドア閉");
-$("dop").onclick=()=>playD("dooropn_msTb-n.mp3","ドア開");
+$("dcl").onclick=()=>playD("doorcls.mp3","ドア閉");
+$("dop").onclick=()=>playD("dooropn.mp3","ドア開");
 ts.oninput=ga.oninput=lbl;
 ts.onchange=ga.onchange=()=>{lbl();mk();if(on&&src&&buf)playM(ctx.currentTime-src.t0);};
 $("mf").onchange=async e=>{const f=e.target.files[0];if(!f)return;eCtx();raw=await ctx.decodeAudioData(await f.arrayBuffer());mk();st.textContent="読込済 "+raw.duration.toFixed(2)+"秒";};
