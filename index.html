@@ -1,254 +1,74 @@
 <!doctype html>
-<html lang="ja">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>BSW215B3 発車ベルプレイヤー</title>
-  <style>
-    body { font-family: sans-serif; max-width: 480px; margin: 24px auto; padding: 0 16px; }
-    button, select { font-size: 16px; padding: 12px 16px; width: 100%; margin: 8px 0; box-sizing: border-box; }
-    label { display: block; margin: 14px 0 4px; font-weight: bold; }
-    input[type="range"] { width: 100%; }
-    .hint { font-size: 13px; color: #555; margin: 2px 0 0; }
-    .row { display: flex; gap: 8px; }
-    .on-btn { background: #1a73e8; color: #fff; border: none; border-radius: 6px; }
-    .off-btn { background: #d93025; color: #fff; border: none; border-radius: 6px; }
-    #status, #dsrStatus { padding: 12px; background: #eee; border-radius: 6px; margin-top: 10px; font-size: 14px; }
-  </style>
-</head>
-<body>
-  <h2>BSW215B3 発車ベルプレイヤー</h2>
-
-  <label>1. 発車メロディ音源（シームレスループ）</label>
-  <input type="file" id="melodyFile" accept="audio/*">
-
-  <label>先頭カット：<span id="trimStartVal">0.00</span>秒</label>
-  <input type="range" id="trimStart" min="0" max="3" step="0.05" value="0">
-
-  <label>曲の間隔調整：<span id="gapVal">0.00</span>秒</label>
-  <input type="range" id="gapAdjust" min="-3" max="3" step="0.05" value="0">
-  <p class="hint">左（マイナス）で間隔を詰め、右（プラス）で無音の間を長くします。</p>
-
-  <label>2. 戸閉放送音源（OFF後／コーラス終了後に1回再生・任意）</label>
-  <input type="file" id="closeFile" accept="audio/*">
-
-  <label>連動方式</label>
-  <select id="playMode">
-    <option value="immediate">通常（即切り＋すぐ戸閉放送）</option>
-    <option value="tachikawa">立川式（OFFで戸閉放送を重ね、曲末で停止）</option>
-    <option value="nishiogikubo">西荻窪式（曲末まで無被りで鳴らし、終了後に戸閉放送）</option>
-  </select>
-
-  <button id="connectBtn">3. USBシリアル（CH340）に接続</button>
-
-  <div class="row">
-    <button id="testOnBtn" class="on-btn" type="button">テストON</button>
-    <button id="testOffBtn" class="off-btn" type="button">テストOFF</button>
-  </div>
-
-  <div id="status">状態：未接続</div>
-  <div id="dsrStatus">DSR信号（6番ピン）：未接続</div>
-
-  <audio id="closeAudio"></audio>
-
-  <script>
-    const statusEl = document.getElementById("status");
-    const dsrStatusEl = document.getElementById("dsrStatus");
-    const closeAudio = document.getElementById("closeAudio");
-    const playModeEl = document.getElementById("playMode");
-    const trimStartEl = document.getElementById("trimStart");
-    const gapAdjustEl = document.getElementById("gapAdjust");
-    const trimStartVal = document.getElementById("trimStartVal");
-    const gapVal = document.getElementById("gapVal");
-
-    let audioCtx = null;
-    let rawBuffer = null;
-    let loopBuffer = null;
-    let melodySource = null;
-    let prevOn = false;
-    let endTimer = null;
-    let pendingCloseAfterEnd = false;
-
-    function ensureAudioCtx() {
-      if (!audioCtx) {
-        const Ctx = window.AudioContext || window.webkitAudioContext;
-        audioCtx = new Ctx();
-      }
-      if (audioCtx.state === "suspended") {
-        audioCtx.resume();
-      }
-    }
-
-    function formatSigned(val) {
-      return (val > 0 ? "+" : "") + val.toFixed(2);
-    }
-
-    function rebuildLoopBuffer() {
-      if (!rawBuffer || !audioCtx) return;
-
-      const startSec = Number(trimStartEl.value);
-      const gapSec = Number(gapAdjustEl.value);
-      const sr = rawBuffer.sampleRate;
-      const startSample = Math.min(rawBuffer.length - 1, Math.max(0, Math.floor(startSec * sr)));
-      const baseSamples = Math.max(Math.floor(0.1 * sr), rawBuffer.length - startSample);
-      const targetSamples = Math.max(Math.floor(0.1 * sr), baseSamples + Math.round(gapSec * sr));
-      const copySamples = Math.min(baseSamples, targetSamples);
-
-      const nextBuf = audioCtx.createBuffer(rawBuffer.numberOfChannels, targetSamples, sr);
-      for (let ch = 0; ch < rawBuffer.numberOfChannels; ch++) {
-        const srcData = rawBuffer.getChannelData(ch);
-        const dstData = nextBuf.getChannelData(ch);
-        dstData.set(srcData.subarray(startSample, startSample + copySamples), 0);
-      }
-      loopBuffer = nextBuf;
-    }
-
-    function onAdjustChange() {
-      trimStartVal.textContent = Number(trimStartEl.value).toFixed(2);
-      gapVal.textContent = formatSigned(Number(gapAdjustEl.value));
-      rebuildLoopBuffer();
-
-      if (prevOn && melodySource && loopBuffer) {
-        const elapsed = Math.max(0, audioCtx.currentTime - melodySource.startTimeCtx);
-        const offset = elapsed % loopBuffer.duration;
-        startMelodyLoop(offset);
-      }
-    }
-
-    trimStartEl.addEventListener("input", onAdjustChange);
-    gapAdjustEl.addEventListener("input", onAdjustChange);
-
-    document.getElementById("melodyFile").addEventListener("change", async (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      ensureAudioCtx();
-      const arrayBuf = await file.arrayBuffer();
-      rawBuffer = await audioCtx.decodeAudioData(arrayBuf);
-      rebuildLoopBuffer();
-      statusEl.textContent = "状態：メロディ読込完了（" + rawBuffer.duration.toFixed(2) + "秒）";
-    });
-
-    document.getElementById("closeFile").addEventListener("change", (e) => {
-      const file = e.target.files[0];
-      if (file) closeAudio.src = URL.createObjectURL(file);
-    });
-
-    function clearEndTimer() {
-      if (endTimer !== null) {
-        clearTimeout(endTimer);
-        endTimer = null;
-      }
-    }
-
-    function stopMelodyNow() {
-      clearEndTimer();
-      pendingCloseAfterEnd = false;
-      if (melodySource) {
-        melodySource.onended = null;
-        try { melodySource.stop(); } catch (_) {}
-        melodySource.disconnect();
-        melodySource = null;
-      }
-    }
-
-    async function playCloseAnnouncement() {
-      if (!closeAudio.src) return;
-      closeAudio.currentTime = 0;
-      try { await closeAudio.play(); } catch (_) {}
-    }
-
-    function startMelodyLoop(offsetSec = 0) {
-      if (!loopBuffer) return;
-      ensureAudioCtx();
-      stopMelodyNow();
-
-      const safeOffset = Math.max(0, offsetSec % loopBuffer.duration);
-      const src = audioCtx.createBufferSource();
-      src.buffer = loopBuffer;
-      src.loop = true;
-      src.loopStart = 0;
-      src.loopEnd = loopBuffer.duration;
-      src.connect(audioCtx.destination);
-      src.startTimeCtx = audioCtx.currentTime - safeOffset;
-      src.start(0, safeOffset);
-      melodySource = src;
-    }
-
-    function scheduleStopAtChorusEnd(playCloseWhenDone) {
-      const current = melodySource;
-      if (!current || !loopBuffer || !audioCtx) return;
-
-      const chorusLen = Math.max(0.1, loopBuffer.duration);
-      const elapsed = Math.max(0, audioCtx.currentTime - current.startTimeCtx);
-      const posInChorus = elapsed % chorusLen;
-      const remaining = Math.max(0.02, chorusLen - posInChorus);
-
-      pendingCloseAfterEnd = playCloseWhenDone;
-      clearEndTimer();
-      endTimer = setTimeout(async () => {
-        if (melodySource === current && !prevOn) {
-          const shouldPlayClose = pendingCloseAfterEnd;
-          stopMelodyNow();
-          if (shouldPlayClose) {
-            await playCloseAnnouncement();
-            statusEl.textContent = "状態：OFF（西荻窪式・終了後に戸閉放送）";
-          } else {
-            statusEl.textContent = "状態：OFF（コーラス終了）";
-          }
-        }
-      }, remaining * 1000);
-    }
-
-    async function handleSwitch(isOn) {
-      if (isOn && !prevOn) {
-        closeAudio.pause();
-        closeAudio.currentTime = 0;
-        startMelodyLoop(0);
-        statusEl.textContent = "状態：ON（メロディ再生中）";
-      } else if (!isOn && prevOn) {
-        const mode = playModeEl.value;
-        if (mode === "tachikawa" && melodySource) {
-          statusEl.textContent = "状態：OFF（立川式・曲末まで再生中）";
-          scheduleStopAtChorusEnd(false);
-          await playCloseAnnouncement();
-        } else if (mode === "nishiogikubo" && melodySource) {
-          statusEl.textContent = "状態：OFF（西荻窪式・曲末待ち）";
-          scheduleStopAtChorusEnd(true);
-        } else {
-          stopMelodyNow();
-          statusEl.textContent = "状態：OFF（停止／戸閉放送）";
-          await playCloseAnnouncement();
-        }
-      }
-      prevOn = isOn;
-    }
-
-    document.getElementById("testOnBtn").addEventListener("click", () => handleSwitch(true));
-    document.getElementById("testOffBtn").addEventListener("click", () => handleSwitch(false));
-
-    document.getElementById("connectBtn").addEventListener("click", async () => {
-      if (!("serial" in navigator)) {
-        statusEl.textContent = "状態：このブラウザはWeb Serial API非対応です";
-        return;
-      }
-
-      try {
-        const port = await navigator.serial.requestPort();
-        await port.open({ baudRate: 9600 });
-        await port.setSignals({ dataTerminalReady: true });
-
-        statusEl.textContent = "状態：接続済み（スイッチ待機中）";
-
-        setInterval(async () => {
-          const signals = await port.getSignals();
-          const dsr = Boolean(signals.dataSetReady);
-          dsrStatusEl.textContent = "DSR信号（6番ピン）：" + String(dsr);
-          await handleSwitch(dsr);
-        }, 50);
-      } catch (err) {
-        statusEl.textContent = "状態：エラー（" + err.message + "）";
-      }
-    });
-  </script>
-</body>
-</html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BSW215B3 発車ベル操作盤</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:18px 14px;font-family:sans-serif;background:#11161d;color:#eef2f6}
+.w{max-width:460px;margin:0 auto}
+.hd,.c{background:#1a222c;border:1px solid #2c3746;border-radius:14px;padding:14px;margin-bottom:12px}
+.hd{display:flex;justify-content:space-between;align-items:center}
+h1{font-size:18px;margin:2px 0 0}
+.sm{font-size:11px;color:#93a1b2;letter-spacing:.1em}
+.lp{padding:6px 12px;border-radius:99px;font-size:12px;font-weight:700;background:#242e3b;color:#93a1b2}
+.lp.on{background:#14532d;color:#86efac;box-shadow:0 0 12px #22c55e88}
+label{display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin:10px 0 5px}
+input[type=file],select{width:100%;padding:10px;border-radius:10px;border:1px solid #2c3746;background:#121820;color:#eef2f6}
+input[type=range]{width:100%;accent-color:#3b82f6}
+.r{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+button{width:100%;padding:12px;border-radius:10px;border:1px solid #2c3746;background:#243040;color:#fff;font-size:15px;font-weight:700;margin-top:8px}
+.r button{margin-top:0}
+button:disabled{opacity:.45}
+.onb{background:#2563eb;border-color:#3b82f6}
+.offb{background:#dc2626;border-color:#ef4444}
+.whb{background:#d97706;border-color:#f59e0b}
+.m{display:flex;justify-content:space-between;padding:8px 10px;margin-top:6px;border-radius:8px;background:#121820;font-size:13px}
+</style></head><body><div class="w">
+<div class="hd"><div><div class="sm">PATLITE BSW215B3</div><h1>発車ベル操作盤</h1></div><div id="lp" class="lp">OFF</div></div>
+<div class="c">
+<label>1. 発車メロディ音源</label><input type="file" id="mf" accept="audio/*">
+<label>先頭カット<span id="sv">0.00秒</span></label><input type="range" id="ts" min="0" max="3" step="0.05" value="0">
+<label>曲の間隔調整<span id="gv">0.00秒</span></label><input type="range" id="ga" min="-3" max="3" step="0.05" value="0">
+<label>2. 戸閉放送音源（任意）</label><input type="file" id="cf" accept="audio/*">
+<label>3. 笛音源（1_Dk80UA.mp3など）</label><input type="file" id="wf" accept="audio/*">
+</div>
+<div class="c">
+<label>連動方式</label>
+<select id="pm">
+<option value="imm">通常（即切り＋すぐ放送）</option>
+<option value="tac">立川式（放送重ね＋曲末停止）</option>
+<option value="nis">西荻窪式（曲末停止後に放送）</option>
+</select>
+<div class="r"><button id="cb" type="button">USB接続</button><button id="db" type="button" disabled>切断</button></div>
+<div class="r"><button id="ton" class="onb" type="button">テストON</button><button id="toff" class="offb" type="button">テストOFF</button></div>
+<button id="wb" class="whb" type="button">笛を鳴らす</button>
+</div>
+<div class="c">
+<div class="m"><span>状態</span><span id="st">未接続</span></div>
+<div class="m"><span>DSR（6番）</span><span id="ds">未接続</span></div>
+</div></div>
+<audio id="ca"></audio><audio id="wa"></audio>
+<script>
+const $=id=>document.getElementById(id),st=$("st"),ds=$("ds"),lp=$("lp"),cb=$("cb"),db=$("db"),ca=$("ca"),wa=$("wa"),pm=$("pm"),ts=$("ts"),ga=$("ga");
+let ctx,raw,buf,src,on=false,tm,port,run=false,last,cnt=0,wl;
+const eCtx=()=>{if(!ctx)ctx=new (window.AudioContext||window.webkitAudioContext)();if(ctx.state==="suspended")ctx.resume();};
+const lock=async f=>{try{if(f&&!wl&&navigator.wakeLock){wl=await navigator.wakeLock.request("screen");wl.onrelease=()=>wl=null;}if(!f&&wl){await wl.release();wl=null;}}catch(e){}};
+const lbl=()=>{$("sv").textContent=(+ts.value).toFixed(2)+"秒";const g=+ga.value;$("gv").textContent=(g>0?"+":"")+g.toFixed(2)+"秒";};
+const mk=()=>{if(!raw||!ctx)return;const sr=raw.sampleRate,s0=Math.min(raw.length-1,Math.floor(+ts.value*sr)),b=Math.max(sr/10,raw.length-s0),t=Math.max(sr/10,b+Math.round(+ga.value*sr)),n=ctx.createBuffer(raw.numberOfChannels,t,sr);for(let i=0;i<raw.numberOfChannels;i++)n.getChannelData(i).set(raw.getChannelData(i).subarray(s0,s0+Math.min(b,t)));buf=n;};
+const stop=()=>{clearTimeout(tm);if(src){try{src.stop();}catch(e){}src.disconnect();src=null;}};
+const playC=async()=>{if(ca.src){ca.currentTime=0;try{await ca.play();}catch(e){}}};
+const playM=(o=0)=>{if(!buf)return;eCtx();stop();o%=buf.duration;const s=ctx.createBufferSource();s.buffer=buf;s.loop=true;s.loopEnd=buf.duration;s.connect(ctx.destination);s.t0=ctx.currentTime-o;s.start(0,o);src=s;};
+const endAt=c=>{if(!src||!buf)return;const d=buf.duration,r=Math.max(.02,d-((ctx.currentTime-src.t0)%d));clearTimeout(tm);tm=setTimeout(async()=>{if(!on){stop();if(c){await playC();st.textContent="OFF（西荻窪式）";}else st.textContent="OFF（曲末終了）";if(!run)lock(false);}},r*1000);};
+const sw=async v=>{if(v&&!on){lock(true);ca.pause();playM(0);lp.classList.add("on");lp.textContent="ON";st.textContent="ON（再生中）";}else if(!v&&on){lp.classList.remove("on");lp.textContent="OFF";const m=pm.value;if(m==="tac"&&src){st.textContent="OFF（立川式）";endAt(false);await playC();}else if(m==="nis"&&src){st.textContent="OFF（西荻窪式・待機）";endAt(true);}else{stop();st.textContent="OFF（停止）";await playC();if(!run)lock(false);}}on=v;};
+ts.oninput=ga.oninput=lbl;
+ts.onchange=ga.onchange=()=>{lbl();mk();if(on&&src&&buf)playM(ctx.currentTime-src.t0);};
+$("mf").onchange=async e=>{const f=e.target.files[0];if(!f)return;eCtx();raw=await ctx.decodeAudioData(await f.arrayBuffer());mk();st.textContent="読込済 "+raw.duration.toFixed(2)+"秒";};
+$("cf").onchange=e=>{const f=e.target.files[0];if(f)ca.src=URL.createObjectURL(f);};
+$("wf").onchange=e=>{const f=e.target.files[0];if(f)wa.src=URL.createObjectURL(f);};
+$("wb").onclick=async()=>{if(!wa.src){st.textContent="先に3番で笛音源を選択";return;}wa.currentTime=0;try{await wa.play();}catch(e){}};
+$("ton").onclick=()=>sw(true);
+$("toff").onclick=()=>sw(false);
+const disc=async msg=>{run=false;const p=port;port=null;last=null;cnt=0;cb.disabled=false;db.disabled=true;ds.textContent="未接続";if(msg)st.textContent=msg;if(p)try{await p.close();}catch(e){}if(!on)lock(false);};
+db.onclick=()=>disc("切断済");
+cb.onclick=async()=>{if(!("serial" in navigator)){st.textContent="非対応";return;}await disc();try{port=await navigator.serial.requestPort();await port.open({baudRate:9600});await port.setSignals({dataTerminalReady:true});cb.disabled=true;db.disabled=false;lock(true);run=true;st.textContent="接続済（待機）";while(run&&port){const v=Boolean((await port.getSignals()).dataSetReady);ds.textContent=String(v);cnt=v===last?cnt+1:1;last=v;if(cnt>=2&&v!==on)await sw(v);await new Promise(r=>setTimeout(r,50));}}catch(e){await disc("切断・エラー");}};
+</script></body></html>
