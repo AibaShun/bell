@@ -12,7 +12,8 @@ h1{font-size:18px;margin:2px 0 0}
 .sm{font-size:11px;color:#93a1b2;letter-spacing:.1em}
 .lp{padding:6px 12px;border-radius:99px;font-size:12px;font-weight:700;background:#242e3b;color:#93a1b2}
 .lp.on{background:#14532d;color:#86efac;box-shadow:0 0 12px #22c55e88}
-label{display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin:10px 0 5px}
+label{display:flex;justify-content:space-between;gap:8px;font-size:13px;font-weight:700;margin:10px 0 5px}
+.fn{font-weight:400;font-size:11px;color:#86efac;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:52%}
 input[type=file],select{width:100%;padding:10px;border-radius:10px;border:1px solid #2c3746;background:#121820;color:#eef2f6}
 input[type=range]{width:100%;accent-color:#3b82f6}
 .r{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
@@ -29,10 +30,10 @@ button:disabled{opacity:.45}
 <div id="clk" style="text-align:center;font-size:20px;font-weight:700;letter-spacing:.08em;font-variant-numeric:tabular-nums;background:#1a222c;border:1px solid #2c3746;border-radius:12px;padding:10px;margin-bottom:12px;color:#86efac">--:--:--</div>
 <div class="hd"><div><div class="sm">PATLITE BSW215B3</div><h1>発車ベル操作盤</h1></div><div id="lp" class="lp">OFF</div></div>
 <div class="c">
-<label>1. 発車メロディ音源</label><input type="file" id="mf" accept="audio/*">
+<label><span>1. 発車メロディ音源</span><span id="mn" class="fn">未保存</span></label><input type="file" id="mf" accept="audio/*">
 <label>先頭カット<span id="sv">0.00秒</span></label><input type="range" id="ts" min="0" max="3" step="0.05" value="0">
 <label>曲の間隔調整<span id="gv">0.00秒</span></label><input type="range" id="ga" min="-3" max="3" step="0.05" value="0">
-<label>2. 戸閉放送音源（任意）</label><input type="file" id="cf" accept="audio/*">
+<label><span>2. 戸閉放送音源（任意）</span><span id="cn" class="fn">未保存</span></label><input type="file" id="cf" accept="audio/*">
 <label>3. 笛音源（未選択時は笛ピー1.mp3）</label><input type="file" id="wf" accept="audio/*">
 </div>
 <div class="c">
@@ -43,7 +44,7 @@ button:disabled{opacity:.45}
 <option value="nis">西荻窪式（曲末停止後に放送）</option>
 </select>
 <div class="r"><button id="cb" type="button">USB接続</button><button id="db" type="button" disabled>切断</button></div>
-<div class="r"><button id="ton" class="onb" type="button">ON</button><button id="toff" class="offb" type="button">OFF</button></div>
+<div class="r"><button id="ton" class="onb" type="button">テストON</button><button id="toff" class="offb" type="button">テストOFF</button></div>
 <div class="r"><button id="dcl" class="drb" type="button">ドア閉</button><button id="dop" class="drb" type="button">ドア開</button></div>
 <button id="wb" class="whb" type="button">笛（長押しで鳴る）</button>
 </div>
@@ -54,11 +55,16 @@ button:disabled{opacity:.45}
 <audio id="ca"></audio>
 <script>
 const $=id=>document.getElementById(id),st=$("st"),ds=$("ds"),lp=$("lp"),cb=$("cb"),db=$("db"),ca=$("ca"),pm=$("pm"),ts=$("ts"),ga=$("ga"),wb=$("wb");
-let ctx,raw,buf,src,wbuf,wsrc,dsrc,dbufs={},on=false,tm,port,run=false,last,cnt=0,wl;
+let ctx,raw,buf,src,wbuf,wsrc,dsrc,dbufs={},on=false,tm,port,run=false,last,cnt=0,wl,cUrl;
 const eCtx=()=>{if(!ctx)ctx=new (window.AudioContext||window.webkitAudioContext)();if(ctx.state==="suspended")ctx.resume();};
+const openDB=()=>new Promise((ok,ng)=>{const q=indexedDB.open("bellDB",1);q.onupgradeneeded=()=>q.result.createObjectStore("files");q.onsuccess=()=>ok(q.result);q.onerror=()=>ng(q.error);});
+const dbPut=async(k,name,ab,type)=>{try{const d=await openDB();const t=d.transaction("files","readwrite");t.objectStore("files").put({name,ab,type},k);}catch(e){}};
+const dbGet=async k=>{try{const d=await openDB();return await new Promise(ok=>{const g=d.transaction("files").objectStore("files").get(k);g.onsuccess=()=>ok(g.result);g.onerror=()=>ok(null);});}catch(e){return null;}};
 const lock=async f=>{try{if(f&&!wl&&navigator.wakeLock){wl=await navigator.wakeLock.request("screen");wl.onrelease=()=>wl=null;}if(!f&&wl){await wl.release();wl=null;}}catch(e){}};
 const lbl=()=>{$("sv").textContent=(+ts.value).toFixed(2)+"秒";const g=+ga.value;$("gv").textContent=(g>0?"+":"")+g.toFixed(2)+"秒";};
 const mk=()=>{if(!raw||!ctx)return;const sr=raw.sampleRate,s0=Math.min(raw.length-1,Math.floor(+ts.value*sr)),b=Math.max(sr/10,raw.length-s0),t=Math.max(sr/10,b+Math.round(+ga.value*sr)),n=ctx.createBuffer(raw.numberOfChannels,t,sr);for(let i=0;i<raw.numberOfChannels;i++)n.getChannelData(i).set(raw.getChannelData(i).subarray(s0,s0+Math.min(b,t)));buf=n;};
+const setMelody=async(ab,name)=>{eCtx();raw=await ctx.decodeAudioData(ab.slice(0));mk();$("mn").textContent=name;st.textContent="読込済 "+raw.duration.toFixed(2)+"秒";};
+const setClose=(ab,name,type)=>{if(cUrl)URL.revokeObjectURL(cUrl);cUrl=URL.createObjectURL(new Blob([ab],{type:type||"audio/mpeg"}));ca.src=cUrl;$("cn").textContent=name;};
 const stop=()=>{clearTimeout(tm);if(src){try{src.stop();}catch(e){}src.disconnect();src=null;}};
 const playC=async()=>{if(ca.src){ca.currentTime=0;try{await ca.play();}catch(e){}}};
 const playD=async(fn,msg)=>{eCtx();if(dsrc){try{dsrc.stop();}catch(e){}dsrc.disconnect();dsrc=null;}try{if(!dbufs[fn]){const r=await fetch("./"+fn);if(!r.ok){st.textContent=fn+" HTTP "+r.status;return;}dbufs[fn]=await ctx.decodeAudioData(await r.arrayBuffer());}const s=ctx.createBufferSource();s.buffer=dbufs[fn];s.connect(ctx.destination);s.start(0);dsrc=s;st.textContent=msg;}catch(e){st.textContent="ドア再生エラー";}};
@@ -75,13 +81,14 @@ $("dcl").onclick=()=>playD("doorcls.mp3","ドア閉");
 $("dop").onclick=()=>playD("dooropn.mp3","ドア開");
 ts.oninput=ga.oninput=lbl;
 ts.onchange=ga.onchange=()=>{lbl();mk();if(on&&src&&buf)playM(ctx.currentTime-src.t0);};
-$("mf").onchange=async e=>{const f=e.target.files[0];if(!f)return;eCtx();raw=await ctx.decodeAudioData(await f.arrayBuffer());mk();st.textContent="読込済 "+raw.duration.toFixed(2)+"秒";};
-$("cf").onchange=e=>{const f=e.target.files[0];if(f)ca.src=URL.createObjectURL(f);};
+$("mf").onchange=async e=>{const f=e.target.files[0];if(!f)return;const ab=await f.arrayBuffer();await dbPut("melody",f.name,ab,f.type);await setMelody(ab,f.name);};
+$("cf").onchange=async e=>{const f=e.target.files[0];if(!f)return;const ab=await f.arrayBuffer();await dbPut("close",f.name,ab,f.type);setClose(ab,f.name,f.type);st.textContent="放送保存済";};
 $("wf").onchange=async e=>{const f=e.target.files[0];if(!f)return;eCtx();wbuf=await ctx.decodeAudioData(await f.arrayBuffer());st.textContent="笛読込済";};
 $("ton").onclick=()=>sw(true);
 $("toff").onclick=()=>sw(false);
 const disc=async msg=>{run=false;const p=port;port=null;last=null;cnt=0;cb.disabled=false;db.disabled=true;ds.textContent="未接続";if(msg)st.textContent=msg;if(p)try{await p.close();}catch(e){}if(!on)lock(false);};
 db.onclick=()=>disc("切断済");
 const clk=$("clk"),fJst=new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}),tick=()=>{clk.textContent="JST "+fJst.format(new Date());};tick();setInterval(tick,1000);
+(async()=>{const m=await dbGet("melody");if(m)try{await setMelody(m.ab,m.name);}catch(e){}const c=await dbGet("close");if(c)setClose(c.ab,c.name,c.type);})();
 cb.onclick=async()=>{if(!("serial" in navigator)){st.textContent="非対応";return;}await disc();try{port=await navigator.serial.requestPort();await port.open({baudRate:9600});await port.setSignals({dataTerminalReady:true});cb.disabled=true;db.disabled=false;lock(true);run=true;st.textContent="接続済（待機）";while(run&&port){const v=Boolean((await port.getSignals()).dataSetReady);ds.textContent=String(v);cnt=v===last?cnt+1:1;last=v;if(cnt>=2&&v!==on)await sw(v);await new Promise(r=>setTimeout(r,50));}}catch(e){await disc("切断・エラー");}};
 </script></body></html>
