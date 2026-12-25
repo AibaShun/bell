@@ -21,7 +21,9 @@ button{width:100%;padding:12px;border-radius:10px;border:1px solid #2c3746;backg
 button:disabled{opacity:.45}
 .onb{background:#2563eb;border-color:#3b82f6}
 .offb{background:#dc2626;border-color:#ef4444}
-.whb{background:#d97706;border-color:#f59e0b}
+.drb{background:#0f766e;border-color:#14b8a6}
+.whb{background:#d97706;border-color:#f59e0b;user-select:none;-webkit-user-select:none;touch-action:none}
+.whb.act{background:#f59e0b;color:#11161d}
 .m{display:flex;justify-content:space-between;padding:8px 10px;margin-top:6px;border-radius:8px;background:#121820;font-size:13px}
 </style></head><body><div class="w">
 <div class="hd"><div><div class="sm">PATLITE BSW215B3</div><h1>発車ベル操作盤</h1></div><div id="lp" class="lp">OFF</div></div>
@@ -30,7 +32,7 @@ button:disabled{opacity:.45}
 <label>先頭カット<span id="sv">0.00秒</span></label><input type="range" id="ts" min="0" max="3" step="0.05" value="0">
 <label>曲の間隔調整<span id="gv">0.00秒</span></label><input type="range" id="ga" min="-3" max="3" step="0.05" value="0">
 <label>2. 戸閉放送音源（任意）</label><input type="file" id="cf" accept="audio/*">
-<label>3. 笛音源（1_Dk80UA.mp3など）</label><input type="file" id="wf" accept="audio/*">
+<label>3. 笛音源（未選択時は1_Dk80UA.mp3）</label><input type="file" id="wf" accept="audio/*">
 </div>
 <div class="c">
 <label>連動方式</label>
@@ -41,31 +43,40 @@ button:disabled{opacity:.45}
 </select>
 <div class="r"><button id="cb" type="button">USB接続</button><button id="db" type="button" disabled>切断</button></div>
 <div class="r"><button id="ton" class="onb" type="button">テストON</button><button id="toff" class="offb" type="button">テストOFF</button></div>
-<button id="wb" class="whb" type="button">笛を鳴らす</button>
+<div class="r"><button id="dcl" class="drb" type="button">ドア閉</button><button id="dop" class="drb" type="button">ドア開</button></div>
+<button id="wb" class="whb" type="button">笛（長押しで鳴る）</button>
 </div>
 <div class="c">
 <div class="m"><span>状態</span><span id="st">未接続</span></div>
 <div class="m"><span>DSR（6番）</span><span id="ds">未接続</span></div>
 </div></div>
-<audio id="ca"></audio><audio id="wa"></audio>
+<audio id="ca"></audio><audio id="dc" src="./doorcls_3pDl-I.mp3" preload="auto"></audio><audio id="do" src="./dooropn_msTb-n.mp3" preload="auto"></audio>
 <script>
-const $=id=>document.getElementById(id),st=$("st"),ds=$("ds"),lp=$("lp"),cb=$("cb"),db=$("db"),ca=$("ca"),wa=$("wa"),pm=$("pm"),ts=$("ts"),ga=$("ga");
-let ctx,raw,buf,src,on=false,tm,port,run=false,last,cnt=0,wl;
+const $=id=>document.getElementById(id),st=$("st"),ds=$("ds"),lp=$("lp"),cb=$("cb"),db=$("db"),ca=$("ca"),dc=$("dc"),dop=$("do"),pm=$("pm"),ts=$("ts"),ga=$("ga"),wb=$("wb");
+let ctx,raw,buf,src,wbuf,wsrc,on=false,tm,port,run=false,last,cnt=0,wl;
 const eCtx=()=>{if(!ctx)ctx=new (window.AudioContext||window.webkitAudioContext)();if(ctx.state==="suspended")ctx.resume();};
 const lock=async f=>{try{if(f&&!wl&&navigator.wakeLock){wl=await navigator.wakeLock.request("screen");wl.onrelease=()=>wl=null;}if(!f&&wl){await wl.release();wl=null;}}catch(e){}};
 const lbl=()=>{$("sv").textContent=(+ts.value).toFixed(2)+"秒";const g=+ga.value;$("gv").textContent=(g>0?"+":"")+g.toFixed(2)+"秒";};
 const mk=()=>{if(!raw||!ctx)return;const sr=raw.sampleRate,s0=Math.min(raw.length-1,Math.floor(+ts.value*sr)),b=Math.max(sr/10,raw.length-s0),t=Math.max(sr/10,b+Math.round(+ga.value*sr)),n=ctx.createBuffer(raw.numberOfChannels,t,sr);for(let i=0;i<raw.numberOfChannels;i++)n.getChannelData(i).set(raw.getChannelData(i).subarray(s0,s0+Math.min(b,t)));buf=n;};
 const stop=()=>{clearTimeout(tm);if(src){try{src.stop();}catch(e){}src.disconnect();src=null;}};
 const playC=async()=>{if(ca.src){ca.currentTime=0;try{await ca.play();}catch(e){}}};
+const playD=async(a,b,msg)=>{b.pause();b.currentTime=0;a.currentTime=0;try{await a.play();st.textContent=msg;}catch(e){st.textContent="ドア音源未配置";}};
 const playM=(o=0)=>{if(!buf)return;eCtx();stop();o%=buf.duration;const s=ctx.createBufferSource();s.buffer=buf;s.loop=true;s.loopEnd=buf.duration;s.connect(ctx.destination);s.t0=ctx.currentTime-o;s.start(0,o);src=s;};
 const endAt=c=>{if(!src||!buf)return;const d=buf.duration,r=Math.max(.02,d-((ctx.currentTime-src.t0)%d));clearTimeout(tm);tm=setTimeout(async()=>{if(!on){stop();if(c){await playC();st.textContent="OFF（西荻窪式）";}else st.textContent="OFF（曲末終了）";if(!run)lock(false);}},r*1000);};
 const sw=async v=>{if(v&&!on){lock(true);ca.pause();playM(0);lp.classList.add("on");lp.textContent="ON";st.textContent="ON（再生中）";}else if(!v&&on){lp.classList.remove("on");lp.textContent="OFF";const m=pm.value;if(m==="tac"&&src){st.textContent="OFF（立川式）";endAt(false);await playC();}else if(m==="nis"&&src){st.textContent="OFF（西荻窪式・待機）";endAt(true);}else{stop();st.textContent="OFF（停止）";await playC();if(!run)lock(false);}}on=v;};
+const loadW=async()=>{if(wbuf)return wbuf;eCtx();const r=await fetch("./1_Dk80UA.mp3");if(!r.ok)throw 0;wbuf=await ctx.decodeAudioData(await r.arrayBuffer());return wbuf;};
+const wStop=()=>{wb.classList.remove("act");if(wsrc){try{wsrc.stop();}catch(e){}wsrc.disconnect();wsrc=null;}};
+const wStart=async e=>{e.preventDefault();wStop();try{const b=await loadW();const s=ctx.createBufferSource();s.buffer=b;s.loop=true;s.connect(ctx.destination);s.start(0);wsrc=s;wb.classList.add("act");}catch(x){st.textContent="1_Dk80UA.mp3未配置";}};
+wb.onpointerdown=wStart;
+wb.onpointerup=wb.onpointercancel=wb.onpointerleave=wStop;
+wb.oncontextmenu=e=>e.preventDefault();
+$("dcl").onclick=()=>playD(dc,dop,"ドア閉");
+$("dop").onclick=()=>playD(dop,dc,"ドア開");
 ts.oninput=ga.oninput=lbl;
 ts.onchange=ga.onchange=()=>{lbl();mk();if(on&&src&&buf)playM(ctx.currentTime-src.t0);};
 $("mf").onchange=async e=>{const f=e.target.files[0];if(!f)return;eCtx();raw=await ctx.decodeAudioData(await f.arrayBuffer());mk();st.textContent="読込済 "+raw.duration.toFixed(2)+"秒";};
 $("cf").onchange=e=>{const f=e.target.files[0];if(f)ca.src=URL.createObjectURL(f);};
-$("wf").onchange=e=>{const f=e.target.files[0];if(f)wa.src=URL.createObjectURL(f);};
-$("wb").onclick=async()=>{if(!wa.src){st.textContent="先に3番で笛音源を選択";return;}wa.currentTime=0;try{await wa.play();}catch(e){}};
+$("wf").onchange=async e=>{const f=e.target.files[0];if(!f)return;eCtx();wbuf=await ctx.decodeAudioData(await f.arrayBuffer());st.textContent="笛読込済";};
 $("ton").onclick=()=>sw(true);
 $("toff").onclick=()=>sw(false);
 const disc=async msg=>{run=false;const p=port;port=null;last=null;cnt=0;cb.disabled=false;db.disabled=true;ds.textContent="未接続";if(msg)st.textContent=msg;if(p)try{await p.close();}catch(e){}if(!on)lock(false);};
