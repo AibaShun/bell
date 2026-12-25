@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BSW215B3 発車ベルプレイヤー</title>
+  <style>
+    body { font-family: sans-serif; max-width: 480px; margin: 24px auto; padding: 0 16px; }
+    button { font-size: 16px; padding: 12px 16px; width: 100%; margin: 8px 0; }
+    label { display: block; margin: 14px 0 4px; font-weight: bold; }
+    #status { padding: 12px; background: #eee; border-radius: 6px; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <h2>BSW215B3 発車ベルプレイヤー</h2>
+
+  <label>1. 発車メロディ音源（ループ再生）</label>
+  <input type="file" id="melodyFile" accept="audio/*">
+
+  <label>2. 戸閉放送音源（OFF時に1回再生・任意）</label>
+  <input type="file" id="closeFile" accept="audio/*">
+
+  <button id="connectBtn">3. USBシリアル（CH340）に接続</button>
+  <div id="status">状態：未接続</div>
+
+  <audio id="melodyAudio" loop></audio>
+  <audio id="closeAudio"></audio>
+
+  <script>
+    const statusEl = document.getElementById("status");
+    const melodyAudio = document.getElementById("melodyAudio");
+    const closeAudio = document.getElementById("closeAudio");
+
+    document.getElementById("melodyFile").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (file) melodyAudio.src = URL.createObjectURL(file);
+    });
+
+    document.getElementById("closeFile").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (file) closeAudio.src = URL.createObjectURL(file);
+    });
+
+    document.getElementById("connectBtn").addEventListener("click", async () => {
+      if (!("serial" in navigator)) {
+        statusEl.textContent = "状態：このブラウザはWeb Serial API非対応です";
+        return;
+      }
+
+      try {
+        const port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 9600 });
+        await port.setSignals({ dataTerminalReady: true }); // 4番ピン(DTR)をON
+
+        statusEl.textContent = "状態：接続済み（スイッチ待機中）";
+        let prevOn = false;
+
+        setInterval(async () => {
+          const signals = await port.getSignals();
+          const isOn = Boolean(signals.dataSetReady); // 6番ピン(DSR)を監視
+
+          if (isOn && !prevOn) {
+            closeAudio.pause();
+            closeAudio.currentTime = 0;
+            melodyAudio.currentTime = 0;
+            if (melodyAudio.src) await melodyAudio.play();
+            statusEl.textContent = "状態：ON（メロディ再生中）";
+          } else if (!isOn && prevOn) {
+            melodyAudio.pause();
+            melodyAudio.currentTime = 0;
+            if (closeAudio.src) {
+              closeAudio.currentTime = 0;
+              await closeAudio.play();
+            }
+            statusEl.textContent = "状態：OFF（停止／戸閉放送）";
+          }
+          prevOn = isOn;
+        }, 50);
+      } catch (err) {
+        statusEl.textContent = "状態：エラー（" + err.message + "）";
+      }
+    });
+  </script>
+</body>
+</html>
