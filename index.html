@@ -27,6 +27,7 @@ button:disabled{opacity:.45}
 .whb.act{background:#f59e0b;color:#11161d}
 .m{display:flex;justify-content:space-between;padding:8px 10px;margin-top:6px;border-radius:8px;background:#121820;font-size:13px}
 </style></head><body><div class="w">
+<div id="wx" style="text-align:center;font-size:13px;font-weight:700;background:#1a222c;border:1px solid #2c3746;border-radius:12px;padding:8px 10px;margin-bottom:12px;color:#93c5fd">明日の天気：取得中...</div>
 <div id="clk" style="text-align:center;font-size:20px;font-weight:700;letter-spacing:.08em;font-variant-numeric:tabular-nums;background:#1a222c;border:1px solid #2c3746;border-radius:12px;padding:10px;margin-bottom:12px;color:#86efac">--:--:--</div>
 <div class="hd"><div><div class="sm">PATLITE BSW215B3</div><h1>発車ベル操作盤</h1></div><div id="lp" class="lp">OFF</div></div>
 <div class="c">
@@ -85,6 +86,7 @@ $("mf").onchange=async e=>{const f=e.target.files[0];if(!f)return;const ab=await
 $("cf").onchange=async e=>{const f=e.target.files[0];if(!f)return;const ab=await f.arrayBuffer();await dbPut("close",f.name,ab,f.type);setClose(ab,f.name,f.type);st.textContent="放送保存済";};
 $("wf").onchange=async e=>{const f=e.target.files[0];if(!f)return;eCtx();wbuf=await ctx.decodeAudioData(await f.arrayBuffer());st.textContent="笛読込済";};
 $("ton").onclick=()=>sw(true);
+fetch("https://open-meteo.com").then(r=>r.json()).then(d=>{const c=d.daily.weather_code[1],t=c===0?"快晴":c<4?"晴れ・曇り":c<50?"霧":c<70?"雨":c<80?"雪":c<90?"にわか雨":"雷雨";$("wx").textContent="明日("+d.daily.time[1].slice(5)+")："+t+" "+d.daily.temperature_2m_max[1]+"℃ / "+d.daily.temperature_2m_min[1]+"℃";}).catch(()=>{$("wx").textContent="明日の天気：取得失敗";});
 $("toff").onclick=()=>sw(false);
 const disc=async msg=>{run=false;const p=port;port=null;last=null;cnt=0;cb.disabled=false;db.disabled=true;ds.textContent="未接続";if(msg)st.textContent=msg;if(p)try{await p.close();}catch(e){}if(!on)lock(false);};
 db.onclick=()=>disc("切断済");
