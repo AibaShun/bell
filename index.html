@@ -86,7 +86,7 @@ $("mf").onchange=async e=>{const f=e.target.files[0];if(!f)return;const ab=await
 $("cf").onchange=async e=>{const f=e.target.files[0];if(!f)return;const ab=await f.arrayBuffer();await dbPut("close",f.name,ab,f.type);setClose(ab,f.name,f.type);st.textContent="放送保存済";};
 $("wf").onchange=async e=>{const f=e.target.files[0];if(!f)return;eCtx();wbuf=await ctx.decodeAudioData(await f.arrayBuffer());st.textContent="笛読込済";};
 $("ton").onclick=()=>sw(true);
-fetch("https://open-meteo.com").then(r=>r.json()).then(d=>{const c=d.daily.weather_code[1],t=c===0?"快晴":c<4?"晴れ・曇り":c<50?"霧":c<70?"雨":c<80?"雪":c<90?"にわか雨":"雷雨";$("wx").textContent="明日("+d.daily.time[1].slice(5)+")："+t+" "+d.daily.temperature_2m_max[1]+"℃ / "+d.daily.temperature_2m_min[1]+"℃";}).catch(()=>{$("wx").textContent="明日の天気：取得失敗";});
+const u=new URL("/v1/forecast","https://api."+"open-meteo"+".com");u.search=new URLSearchParams({latitude:"35.8644",longitude:"140.0283",daily:"weather_code,temperature_2m_max,temperature_2m_min",timezone:"Asia/Tokyo",forecast_days:"2"}).toString();fetch(u).then(r=>r.json()).then(d=>{const c=d.daily.weather_code[1],t=c===0?"快晴":c<4?"晴れ・曇り":c<50?"霧":c<70?"雨":c<80?"雪":c<90?"にわか雨":"雷雨";$("wx").textContent="明日("+d.daily.time[1].slice(5)+")："+t+" "+d.daily.temperature_2m_max[1]+"℃ / "+d.daily.temperature_2m_min[1]+"℃";}).catch(()=>{$("wx").textContent="明日の天気：取得失敗";});
 $("toff").onclick=()=>sw(false);
 const disc=async msg=>{run=false;const p=port;port=null;last=null;cnt=0;cb.disabled=false;db.disabled=true;ds.textContent="未接続";if(msg)st.textContent=msg;if(p)try{await p.close();}catch(e){}if(!on)lock(false);};
 db.onclick=()=>disc("切断済");
