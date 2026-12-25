@@ -6,27 +6,38 @@
   <title>BSW215B3 発車ベルプレイヤー</title>
   <style>
     body { font-family: sans-serif; max-width: 480px; margin: 24px auto; padding: 0 16px; }
-    button { font-size: 16px; padding: 12px 16px; width: 100%; margin: 8px 0; }
+    button, select { font-size: 16px; padding: 12px 16px; width: 100%; margin: 8px 0; box-sizing: border-box; }
     label { display: block; margin: 14px 0 4px; font-weight: bold; }
-    .mode { font-weight: normal; margin: 12px 0; }
+    input[type="range"] { width: 100%; }
+    .hint { font-size: 13px; color: #555; margin: 2px 0 0; }
     .row { display: flex; gap: 8px; }
     .on-btn { background: #1a73e8; color: #fff; border: none; border-radius: 6px; }
     .off-btn { background: #d93025; color: #fff; border: none; border-radius: 6px; }
-    #status { padding: 12px; background: #eee; border-radius: 6px; margin-top: 12px; }
+    #status, #dsrStatus { padding: 12px; background: #eee; border-radius: 6px; margin-top: 10px; font-size: 14px; }
   </style>
 </head>
 <body>
   <h2>BSW215B3 発車ベルプレイヤー</h2>
 
-  <label>1. 発車メロディ音源（ループ再生）</label>
+  <label>1. 発車メロディ音源（シームレスループ）</label>
   <input type="file" id="melodyFile" accept="audio/*">
 
-  <label>2. 戸閉放送音源（OFF時に1回再生・任意）</label>
+  <label>先頭カット：<span id="trimStartVal">0.00</span>秒</label>
+  <input type="range" id="trimStart" min="0" max="3" step="0.05" value="0">
+
+  <label>末尾カット（曲の間隔を詰める）：<span id="trimEndVal">0.00</span>秒</label>
+  <input type="range" id="trimEnd" min="0" max="3" step="0.05" value="0">
+  <p class="hint">右に動かすほど、次のコーラスが始まるまでの間が短くなります。</p>
+
+  <label>2. 戸閉放送音源（OFF後／コーラス終了後に1回再生・任意）</label>
   <input type="file" id="closeFile" accept="audio/*">
 
-  <label class="mode">
-    <input type="checkbox" id="tachikawaMode"> 立川式（OFF時に戸閉放送を重ね、曲末まで鳴らす）
-  </label>
+  <label>連動方式</label>
+  <select id="playMode">
+    <option value="immediate">通常（即切り＋すぐ戸閉放送）</option>
+    <option value="tachikawa">立川式（OFFで戸閉放送を重ね、曲末で停止）</option>
+    <option value="nishiogikubo">西荻窪式（曲末まで無被りで鳴らし、終了後に戸閉放送）</option>
+  </select>
 
   <button id="connectBtn">3. USBシリアル（CH340）に接続</button>
 
@@ -36,20 +47,68 @@
   </div>
 
   <div id="status">状態：未接続</div>
+  <div id="dsrStatus">DSR信号（6番ピン）：未接続</div>
 
-  <audio id="melodyAudio" loop></audio>
   <audio id="closeAudio"></audio>
 
   <script>
     const statusEl = document.getElementById("status");
-    const melodyAudio = document.getElementById("melodyAudio");
+    const dsrStatusEl = document.getElementById("dsrStatus");
     const closeAudio = document.getElementById("closeAudio");
-    const tachikawaMode = document.getElementById("tachikawaMode");
-    let prevOn = false;
+    const playModeEl = document.getElementById("playMode");
+    const trimStartEl = document.getElementById("trimStart");
+    const trimEndEl = document.getElementById("trimEnd");
+    const trimStartVal = document.getElementById("trimStartVal");
+    const trimEndVal = document.getElementById("trimEndVal");
 
-    document.getElementById("melodyFile").addEventListener("change", (e) => {
+    let audioCtx = null;
+    let melodyBuffer = null;
+    let melodySource = null;
+    let prevOn = false;
+    let endTimer = null;
+    let pendingCloseAfterEnd = false;
+
+    function ensureAudioCtx() {
+      if (!audioCtx) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new Ctx();
+      }
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume();
+      }
+    }
+
+    function getLoopBounds() {
+      const start = Number(trimStartEl.value);
+      const endCut = Number(trimEndEl.value);
+      const duration = melodyBuffer ? melodyBuffer.duration : 0;
+      const loopEnd = Math.max(start + 0.1, duration - endCut);
+      return { start, loopEnd };
+    }
+
+    function applyLoopRange() {
+      const start = Number(trimStartEl.value);
+      const endCut = Number(trimEndEl.value);
+      trimStartVal.textContent = start.toFixed(2);
+      trimEndVal.textContent = endCut.toFixed(2);
+
+      if (melodySource && melodyBuffer) {
+        const bounds = getLoopBounds();
+        melodySource.loopStart = bounds.start;
+        melodySource.loopEnd = bounds.loopEnd;
+      }
+    }
+
+    trimStartEl.addEventListener("input", applyLoopRange);
+    trimEndEl.addEventListener("input", applyLoopRange);
+
+    document.getElementById("melodyFile").addEventListener("change", async (e) => {
       const file = e.target.files[0];
-      if (file) melodyAudio.src = URL.createObjectURL(file);
+      if (!file) return;
+      ensureAudioCtx();
+      const arrayBuf = await file.arrayBuffer();
+      melodyBuffer = await audioCtx.decodeAudioData(arrayBuf);
+      statusEl.textContent = "状態：メロディ読込完了（" + melodyBuffer.duration.toFixed(2) + "秒）";
     });
 
     document.getElementById("closeFile").addEventListener("change", (e) => {
@@ -57,33 +116,93 @@
       if (file) closeAudio.src = URL.createObjectURL(file);
     });
 
-    melodyAudio.addEventListener("ended", () => {
-      if (!prevOn) {
-        melodyAudio.loop = true;
-        statusEl.textContent = "状態：OFF（コーラス終了）";
+    function clearEndTimer() {
+      if (endTimer !== null) {
+        clearTimeout(endTimer);
+        endTimer = null;
       }
-    });
+    }
+
+    function stopMelodyNow() {
+      clearEndTimer();
+      pendingCloseAfterEnd = false;
+      if (melodySource) {
+        melodySource.onended = null;
+        try { melodySource.stop(); } catch (_) {}
+        melodySource.disconnect();
+        melodySource = null;
+      }
+    }
+
+    async function playCloseAnnouncement() {
+      if (!closeAudio.src) return;
+      closeAudio.currentTime = 0;
+      try { await closeAudio.play(); } catch (_) {}
+    }
+
+    function startMelodyLoop() {
+      if (!melodyBuffer) return;
+      ensureAudioCtx();
+      stopMelodyNow();
+
+      const { start, loopEnd } = getLoopBounds();
+      const src = audioCtx.createBufferSource();
+      src.buffer = melodyBuffer;
+      src.loop = true;
+      src.loopStart = start;
+      src.loopEnd = loopEnd;
+      src.connect(audioCtx.destination);
+      src.startTimeCtx = audioCtx.currentTime;
+      src.startOffset = start;
+      src.start(0, start);
+      melodySource = src;
+    }
+
+    function scheduleStopAtChorusEnd(playCloseWhenDone) {
+      const current = melodySource;
+      if (!current || !melodyBuffer || !audioCtx) return;
+
+      const { start, loopEnd } = getLoopBounds();
+      const chorusLen = Math.max(0.1, loopEnd - start);
+      const elapsed = Math.max(0, audioCtx.currentTime - current.startTimeCtx);
+      const posInChorus = elapsed % chorusLen;
+      const remaining = Math.max(0.02, chorusLen - posInChorus);
+
+      pendingCloseAfterEnd = playCloseWhenDone;
+      clearEndTimer();
+      endTimer = setTimeout(async () => {
+        if (melodySource === current && !prevOn) {
+          const shouldPlayClose = pendingCloseAfterEnd;
+          stopMelodyNow();
+          if (shouldPlayClose) {
+            await playCloseAnnouncement();
+            statusEl.textContent = "状態：OFF（西荻窪式・終了後に戸閉放送）";
+          } else {
+            statusEl.textContent = "状態：OFF（コーラス終了）";
+          }
+        }
+      }, remaining * 1000);
+    }
 
     async function handleSwitch(isOn) {
       if (isOn && !prevOn) {
         closeAudio.pause();
         closeAudio.currentTime = 0;
-        melodyAudio.loop = true;
-        melodyAudio.currentTime = 0;
-        if (melodyAudio.src) await melodyAudio.play();
+        startMelodyLoop();
         statusEl.textContent = "状態：ON（メロディ再生中）";
       } else if (!isOn && prevOn) {
-        if (tachikawaMode.checked) {
-          melodyAudio.loop = false;
+        const mode = playModeEl.value;
+        if (mode === "tachikawa" && melodySource) {
           statusEl.textContent = "状態：OFF（立川式・曲末まで再生中）";
+          scheduleStopAtChorusEnd(false);
+          await playCloseAnnouncement();
+        } else if (mode === "nishiogikubo" && melodySource) {
+          statusEl.textContent = "状態：OFF（西荻窪式・曲末待ち）";
+          scheduleStopAtChorusEnd(true);
         } else {
-          melodyAudio.pause();
-          melodyAudio.currentTime = 0;
+          stopMelodyNow();
           statusEl.textContent = "状態：OFF（停止／戸閉放送）";
-        }
-        if (closeAudio.src) {
-          closeAudio.currentTime = 0;
-          await closeAudio.play();
+          await playCloseAnnouncement();
         }
       }
       prevOn = isOn;
@@ -107,7 +226,9 @@
 
         setInterval(async () => {
           const signals = await port.getSignals();
-          await handleSwitch(Boolean(signals.dataSetReady));
+          const dsr = Boolean(signals.dataSetReady);
+          dsrStatusEl.textContent = "DSR信号（6番ピン）：" + String(dsr);
+          await handleSwitch(dsr);
         }, 50);
       } catch (err) {
         statusEl.textContent = "状態：エラー（" + err.message + "）";
